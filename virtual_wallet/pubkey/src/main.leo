@@ -30,6 +30,11 @@ const OWNER_PUBKEY: [u8; 33] = [
     51u8, 130u8,
 ];
 
+// Address derived from `virtual_wallet_pubkey.aleo`.  It is part of every
+// signed authorization and is checked against the program that is
+// executing the transfer.  Recompute it if the program name changes.
+const PROGRAM_ADDRESS: address = aleo14xle67xcugak8zqzz5u8t5hmr6uxasn5957rduazrpl2kaum6c8snglumx;
+
 // Selector values for this program occupy the range 3..=4.  The sister
 // `virtual_wallet_eth.aleo` uses 1..=2, so a signature produced for one
 // program cannot be replayed against the other even if the same
@@ -46,13 +51,15 @@ const NONCE_KEY: u8 = 0u8;
 // the salt (and, for `transfer_public_to_private`, the recipient) stay
 // in witness data.
 struct TransferAuth {
-    selector: u8,         //   1 byte
-    to_bytes: [u8; 32],   //  32 bytes
-    amount: u64,          //   8 bytes (little-endian)
-    nonce: u64,           //   8 bytes (little-endian)
-    expiry: u32,          //   4 bytes (little-endian)
-    salt: [u8; 32],       //  32 bytes
-}                         //  85 bytes total
+    network_id: u16,         //   2 bytes (little-endian)
+    program_bytes: [u8; 32], //  32 bytes
+    selector: u8,            //   1 byte
+    to_bytes: [u8; 32],      //  32 bytes
+    amount: u64,             //   8 bytes (little-endian)
+    nonce: u64,              //   8 bytes (little-endian)
+    expiry: u32,             //   4 bytes (little-endian)
+    salt: [u8; 32],          //  32 bytes
+}                            // 119 bytes total
 
 program virtual_wallet_pubkey.aleo {
     // Auto-incrementing nonce counter.  A single u64 keyed by `NONCE_KEY`,
@@ -68,6 +75,7 @@ program virtual_wallet_pubkey.aleo {
 
     fn transfer_public(
         public sig: [u8; 65],
+        public network_id: u16,
         public to: address,
         public amount: u64,
         public nonce: u64,
@@ -75,12 +83,14 @@ program virtual_wallet_pubkey.aleo {
         private salt: [u8; 32],
     ) -> Final {
         let digest: [u8; 32] = auth_digest(
-            SELECTOR_PUBLIC, to, amount, nonce, expiry, salt,
+            network_id, SELECTOR_PUBLIC, to, amount, nonce, expiry, salt,
         );
         let f: Final = credits.aleo::transfer_public(to, amount);
         return final {
             // Cheap checks first so a rejected nonce/expiry doesn't pay
             // for the secp256k1 verify on the failure path.
+            assert_eq(network_id, std::ctx::network_id());
+            assert_eq(PROGRAM_ADDRESS, std::ctx::id());
             assert(std::ctx::block_height() < expiry);
             let cur: u64 = next_nonce.get_or_use(NONCE_KEY, 0u64);
             assert_eq(nonce, cur);
@@ -92,6 +102,7 @@ program virtual_wallet_pubkey.aleo {
 
     fn transfer_public_to_private(
         public sig: [u8; 65],
+        public network_id: u16,
         // `to` and `amount` are *private* here — they're the values we
         // most want to keep out of this wallet's public transition input.
         // `credits.aleo::transfer_public_to_private` itself takes
@@ -105,11 +116,13 @@ program virtual_wallet_pubkey.aleo {
         private salt: [u8; 32],
     ) -> (credits.aleo::credits, Final) {
         let digest: [u8; 32] = auth_digest(
-            SELECTOR_PUBLIC_TO_PRIVATE, to, amount, nonce, expiry, salt,
+            network_id, SELECTOR_PUBLIC_TO_PRIVATE, to, amount, nonce, expiry, salt,
         );
         let (cred, f): (credits.aleo::credits, Final) =
             credits.aleo::transfer_public_to_private(to, amount);
         return (cred, final {
+            assert_eq(network_id, std::ctx::network_id());
+            assert_eq(PROGRAM_ADDRESS, std::ctx::id());
             assert(std::ctx::block_height() < expiry);
             let cur: u64 = next_nonce.get_or_use(NONCE_KEY, 0u64);
             assert_eq(nonce, cur);
@@ -121,9 +134,10 @@ program virtual_wallet_pubkey.aleo {
 }
 
 // Build the canonical TransferAuth payload and hash it with Keccak256
-// using `*_raw` so the digest is over the plain 85-byte concatenation —
+// using `*_raw` so the digest is over the plain 119-byte concatenation —
 // matching what the off-chain signer hashes (see `signer/sign.js`).
 fn auth_digest(
+    network_id: u16,
     selector: u8,
     to: address,
     amount: u64,
@@ -132,6 +146,8 @@ fn auth_digest(
     salt: [u8; 32],
 ) -> [u8; 32] {
     let auth: TransferAuth = TransferAuth {
+        network_id: network_id,
+        program_bytes: address_to_bytes(PROGRAM_ADDRESS),
         selector: selector,
         to_bytes: address_to_bytes(to),
         amount: amount,

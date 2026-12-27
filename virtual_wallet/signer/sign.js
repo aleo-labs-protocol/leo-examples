@@ -10,10 +10,11 @@
 // selected by the `<mode>` argument.
 //
 // Usage:
-//   node sign.js [--args-only] <mode> <selector> <recipient_aleo_addr> <amount> <nonce> <expiry> [<salt_hex>]
+//   node sign.js [--args-only] --network-id <id> <mode> <selector> <recipient_aleo_addr> <amount> <nonce> <expiry> [<salt_hex>]
 //
 //     mode:     "eth"    | "pubkey"
 //     selector: "public" | "public_to_private"
+//     network:  0 = mainnet | 1 = testnet | 2 = canary
 //     salt_hex: optional 64-char hex string (32 bytes).  If omitted, a
 //               cryptographically-random salt is generated.
 //
@@ -48,6 +49,13 @@ const SELECTORS = {
     pubkey: { public: 3, public_to_private: 4 },
 };
 
+// Program addresses derived from the two program IDs.  These values must
+// match the PROGRAM_ADDRESS constants in the Leo programs.
+const PROGRAM_ADDRESSES = {
+    eth: "aleo19azy9ghvqt7dsy00crc3633dd6r92r93zf03czz9fplae5yg2syqxz9qs3",
+    pubkey: "aleo14xle67xcugak8zqzz5u8t5hmr6uxasn5957rduazrpl2kaum6c8snglumx",
+};
+
 // Derive the 20-byte Ethereum address from a secp256k1 private key.
 // Used in `eth` mode for the informational log line; the eth address is
 // NOT part of the signed payload (the on-chain verifier checks it against
@@ -72,6 +80,10 @@ function u64LE(value) {
         v >>= 8n;
     }
     return out;
+}
+
+function u16LE(value) {
+    return new Uint8Array([value & 0xff, (value >>> 8) & 0xff]);
 }
 
 function u32LE(value) {
@@ -101,12 +113,14 @@ function aleoAddressToBytesLE(aleoAddr) {
     return bytes;
 }
 
-// 85-byte canonical layout of the `TransferAuth` struct shared by both
-// programs.  Neither `owner_eth_addr` nor `owner_pubkey` is part of the
-// signed payload — they're hardcoded constants in the respective programs.
-function buildAuthBytes({ selector, toBytes, amount, nonce, expiry, salt }) {
-    const out = new Uint8Array(1 + 32 + 8 + 8 + 4 + 32); // 85
+// 119-byte canonical layout of the `TransferAuth` struct shared by both
+// programs.  The network and program address bind a signature to one
+// deployment context.  The custodian identity remains a program constant.
+function buildAuthBytes({ networkId, programBytes, selector, toBytes, amount, nonce, expiry, salt }) {
+    const out = new Uint8Array(2 + 32 + 1 + 32 + 8 + 8 + 4 + 32); // 119
     let o = 0;
+    out.set(u16LE(networkId), o); o += 2;
+    out.set(programBytes, o); o += 32;
     out[o] = selector; o += 1;
     out.set(toBytes, o); o += 32;
     out.set(u64LE(amount), o); o += 8;
@@ -143,10 +157,18 @@ function main() {
         argsOnly = true;
         argv.shift();
     }
+    if (argv[0] !== "--network-id" || argv.length < 3) {
+        console.error(
+            "usage: node sign.js [--args-only] --network-id <0|1|2> <eth|pubkey> <public|public_to_private> <recipient_aleo_addr> <amount> <nonce> <expiry_block_height> [<salt_hex>]",
+        );
+        process.exit(1);
+    }
+    const networkIdArg = argv[1];
+    argv.splice(0, 2);
     const [modeArg, selectorArg, recipient, amountArg, nonceArg, expiryArg, saltArg] = argv;
     if (!modeArg || !selectorArg || !recipient || !amountArg || !nonceArg || !expiryArg) {
         console.error(
-            "usage: node sign.js [--args-only] <eth|pubkey> <public|public_to_private> <recipient_aleo_addr> <amount> <nonce> <expiry_block_height> [<salt_hex>]",
+            "usage: node sign.js [--args-only] --network-id <0|1|2> <eth|pubkey> <public|public_to_private> <recipient_aleo_addr> <amount> <nonce> <expiry_block_height> [<salt_hex>]",
         );
         process.exit(1);
     }
@@ -156,6 +178,16 @@ function main() {
         console.error(
             `unknown (mode, selector) "${modeArg}/${selectorArg}" — expected one of: eth/public, eth/public_to_private, pubkey/public, pubkey/public_to_private`,
         );
+        process.exit(1);
+    }
+
+    if (!/^\d+$/.test(networkIdArg)) {
+        console.error(`network ID must be an unsigned 16-bit integer; got "${networkIdArg}"`);
+        process.exit(1);
+    }
+    const networkId = Number(networkIdArg);
+    if (!Number.isSafeInteger(networkId) || networkId > 0xffff) {
+        console.error(`network ID must be in 0..65535; got "${networkIdArg}"`);
         process.exit(1);
     }
 
@@ -169,12 +201,13 @@ function main() {
     const ownerEth = ethAddressFromPrivateKey(privateKey);
     const ownerPubkey = compressedPubkeyFromPrivateKey(privateKey);
     const toBytes = aleoAddressToBytesLE(recipient);
+    const programBytes = aleoAddressToBytesLE(PROGRAM_ADDRESSES[modeArg]);
     const amount = BigInt(amountArg);
     const nonce = BigInt(nonceArg);
     const expiry = Number(expiryArg);
     const salt = parseSalt(saltArg);
 
-    const auth = buildAuthBytes({ selector, toBytes, amount, nonce, expiry, salt });
+    const auth = buildAuthBytes({ networkId, programBytes, selector, toBytes, amount, nonce, expiry, salt });
     const digest = keccak_256(auth);
 
     // ECDSA::verify_digest{,_eth} expects an r ‖ s ‖ v signature where
@@ -195,6 +228,7 @@ function main() {
     if (argsOnly) {
         const parts = [
             toLeoByteArray(sigBytes),
+            `${networkId}u16`,
             recipient,
             `${amount}u64`,
             `${nonce}u64`,
@@ -211,11 +245,14 @@ function main() {
     } else {
         console.log(`# signer pubkey   = 0x${bytesToHex(ownerPubkey)} (must match OWNER_PUBKEY in pubkey/src/main.leo)`);
     }
+    console.log(`# network_id       = ${networkId}`);
+    console.log(`# program_address  = ${PROGRAM_ADDRESSES[modeArg]}`);
     console.log(`# salt            = 0x${bytesToHex(salt)} (private input — kept off-chain)`);
     console.log(`# digest          = 0x${bytesToHex(digest)}`);
     console.log();
     console.log(`leo execute ${programId}/${fn} \\`);
     console.log(`  '${toLeoByteArray(sigBytes)}' \\`);
+    console.log(`  '${networkId}u16' \\`);
     console.log(`  '${recipient}' \\`);
     console.log(`  '${amount}u64' \\`);
     console.log(`  '${nonce}u64' \\`);

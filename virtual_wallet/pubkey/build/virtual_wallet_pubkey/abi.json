@@ -40,6 +40,16 @@
         {
           "Plaintext": {
             "ty": {
+              "Primitive": {
+                "UInt": "U16"
+              }
+            },
+            "mode": "Public"
+          }
+        },
+        {
+          "Plaintext": {
+            "ty": {
               "Primitive": "Address"
             },
             "mode": "Public"
@@ -108,6 +118,16 @@
                   }
                 },
                 "length": 65
+              }
+            },
+            "mode": "Public"
+          }
+        },
+        {
+          "Plaintext": {
+            "ty": {
+              "Primitive": {
+                "UInt": "U16"
               }
             },
             "mode": "Public"
