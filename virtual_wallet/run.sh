@@ -26,6 +26,10 @@ RELAYER_PRIVATE_KEY="APrivateKey1zkp8CZNn3yeCseEtxuVPbDCwSyhGW6yZKUYKfgXmcpoGPWH
 # pubkey/src/main.leo).
 export SIGNER_PRIVATE_KEY="0x4646464646464646464646464646464646464646464646464646464646464646"
 
+# The demo uses Aleo testnet.  This value is included in every signed
+# authorization and checked against the network that executes it.
+NETWORK_ID=1
+
 # Program addresses.  Derived deterministically from each program name via
 # the Aleo SDK; recompute with the snippet at the bottom of this script if
 # the program names change.
@@ -42,14 +46,14 @@ COMMON_OPTS=(-y --disable-update-check --broadcast
              --private-key "$RELAYER_PRIVATE_KEY"
              --consensus-heights "0,1,2,3,4,5,6,7,8,9,10,11,12,13")
 
-# Populate SIGN_ARGS with the six positional args produced by sign.js
-# (sig, to, amount, nonce, expiry, salt).  `while read` is used instead of
+# Populate SIGN_ARGS with the seven positional args produced by sign.js
+# (sig, network_id, to, amount, nonce, expiry, salt).  `while read` is used instead of
 # `mapfile` so the script runs under macOS's bash 3.2.
 sign_args() {
     SIGN_ARGS=()
     while IFS= read -r line; do
         SIGN_ARGS+=("$line")
-    done < <(node signer/sign.js --args-only "$@")
+    done < <(node signer/sign.js --args-only --network-id "$NETWORK_ID" "$@")
 }
 
 banner() {
@@ -103,7 +107,7 @@ demo_variant() {
         --path "$path" "${COMMON_OPTS[@]}"
 
     banner "[$mode] PART 3: Custodian signs a transfer_public off-chain"
-    node signer/sign.js "$mode" public "$RECIPIENT" 1000 0 999999
+    node signer/sign.js --network-id "$NETWORK_ID" "$mode" public "$RECIPIENT" 1000 0 999999
 
     banner "[$mode] PART 4: Relayer submits the signed payload (nonce=0)"
     # Capture the signed args (including the random salt) so PART 5 can

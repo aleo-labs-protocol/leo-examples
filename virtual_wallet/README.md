@@ -75,7 +75,8 @@ this keeps both fields out of the public on-chain transaction data.
 | Replay protection    | auto-incrementing `next_nonce: u8 => u64` counter — signed `nonce` must equal the current counter value    |
 | Expiry               | Signed payload carries a block-height deadline                                                             |
 | Cross-call replay    | `selector` byte in the signed payload differs per transition                                                |
-| Cross-program replay | selector ranges are disjoint: eth uses 1..=2, pubkey uses 3..=4, so a sig for one program can't be replayed against the other |
+| Cross-network replay | The signed `network_id` must match `std::ctx::network_id()`                                                    |
+| Cross-program replay | The signed program address must match `std::ctx::id()`; selector ranges also remain disjoint                 |
 | Upgradability        | `@noupgrade` — neither contract can be replaced after deployment                                            |
 
 ### Privacy properties
@@ -136,17 +137,23 @@ The custodian signs Keccak256 of the serialized `TransferAuth` struct
 
 ```
 struct TransferAuth {
-    selector: u8,         //   1 byte     1 = eth/transfer_public
-                          //              2 = eth/transfer_public_to_private
-                          //              3 = pubkey/transfer_public
-                          //              4 = pubkey/transfer_public_to_private
-    to_bytes: [u8; 32],   //  32 bytes    the recipient (see below)
-    amount: u64,          //   8 bytes    little-endian
-    nonce: u64,           //   8 bytes    little-endian — must equal next_nonce[0u8]
-    expiry: u32,          //   4 bytes    little-endian
-    salt: [u8; 32],       //  32 bytes    private witness — fresh-random per tx
-}                         //  85 bytes total
+    network_id: u16,         //   2 bytes    little-endian; 0 mainnet, 1 testnet, 2 canary
+    program_bytes: [u8; 32], //  32 bytes    address of the executing wallet program
+    selector: u8,            //   1 byte     1 = eth/transfer_public
+                             //              2 = eth/transfer_public_to_private
+                             //              3 = pubkey/transfer_public
+                             //              4 = pubkey/transfer_public_to_private
+    to_bytes: [u8; 32],      //  32 bytes    the recipient (see below)
+    amount: u64,             //   8 bytes    little-endian
+    nonce: u64,              //   8 bytes    little-endian — must equal next_nonce[0u8]
+    expiry: u32,             //   4 bytes    little-endian
+    salt: [u8; 32],          //  32 bytes    private witness — fresh-random per tx
+}                            // 119 bytes total
 ```
+
+The network ID and program address are checked in `final` against
+`std::ctx::network_id()` and `std::ctx::id()`.  A signature created for
+one network or wallet program therefore cannot authorize another one.
 
 The custodian's identity is deliberately **not** part of the signed
 payload — each program's verifier checks the signature against its own
@@ -175,6 +182,9 @@ let to_bytes: [u8; 32] = Deserialize::from_bits_raw::[[u8; 32]](padded);
 
 Off-chain, `signer/sign.js` produces the same bytes via the Aleo SDK's
 `Address.toBytesLe()`.
+
+The signer requires an explicit network ID.  For example, use
+`--network-id 1` for testnet or `--network-id 0` for mainnet.
 
 ## How to build
 
